@@ -200,17 +200,21 @@ const FIXED_PORTS: Readonly<Record<string, readonly string[]>> = {
 	control: ['in', 'out', 'control']
 };
 
+const err = (msg: string, code?: 'reference' | 'option'): never => {
+	throw new SchematicSyntaxError(msg, undefined, undefined, code);
+};
+
 export function describeComponentPorts(kind: string, options: Readonly<Record<string, string>> = {}): readonly string[] {
 	const schema = SCHEMATIC_COMPONENT_SCHEMAS[kind as ComponentKind];
-	if (schema === undefined) throw new SchematicSyntaxError(`Unsupported component kind ${kind}.`, undefined, undefined, 'reference');
+	if (schema === undefined) err(`Unsupported component kind ${kind}.`, 'reference');
 	const byName = new Map(schema.options.map((opt) => [opt.name, opt]));
 	for (const key of Object.keys(options)) {
-		if (!byName.has(key)) throw new SchematicSyntaxError(`Option ${key} is not supported.`);
+		if (!byName.has(key)) err(`Option ${key} is not supported.`);
 	}
 	if (schema.conflicts !== undefined) {
 		for (const [a, b] of schema.conflicts) {
 			if (options[a] !== undefined && options[b] !== undefined) {
-				throw new SchematicSyntaxError('fit=wires lines terminals up with their wires vertically; remove orientation or fit.', undefined, undefined, 'option');
+				err('fit=wires lines terminals up with their wires vertically; remove orientation or fit.', 'option');
 			}
 		}
 	}
@@ -219,7 +223,7 @@ export function describeComponentPorts(kind: string, options: Readonly<Record<st
 	if (typeOpt !== undefined) {
 		const rawType = options.type;
 		if (rawType !== undefined && !typeOpt.values.includes(rawType)) {
-			throw new SchematicSyntaxError(`Option type must be one of: ${typeOpt.values.join(', ')}.`);
+			err(`Option type must be one of: ${typeOpt.values.join(', ')}.`);
 		}
 		chosenType = rawType ?? typeOpt.default!;
 	}
@@ -232,7 +236,7 @@ export function describeComponentPorts(kind: string, options: Readonly<Record<st
 		switch (opt.type) {
 			case 'enum':
 				if (opt.name !== 'type' && raw !== undefined && !opt.values.includes(raw)) {
-					throw new SchematicSyntaxError(`Option ${opt.name} must be one of: ${opt.values.join(', ')}.`);
+					err(`Option ${opt.name} must be one of: ${opt.values.join(', ')}.`);
 				}
 				break;
 			case 'integer':
@@ -242,24 +246,24 @@ export function describeComponentPorts(kind: string, options: Readonly<Record<st
 				} else {
 					const num = Number(raw);
 					if (!(opt.type === 'integer' ? /^\d+$/ : /^\d+(?:\.\d+)?$/).test(raw) || num < opt.min || num > opt.max) {
-						throw new SchematicSyntaxError(`${opt.name} must be ${opt.type === 'integer' ? 'an integer' : 'a finite number'} from ${opt.min} through ${opt.max}.`);
+						err(`${opt.name} must be ${opt.type === 'integer' ? 'an integer' : 'a finite number'} from ${opt.min} through ${opt.max}.`);
 					}
 					vals[opt.name] = num;
 				}
 				break;
 			case 'text':
 				if (raw !== undefined && (raw.length < opt.minLength || (opt.maxLength !== undefined && raw.length > opt.maxLength))) {
-					throw new SchematicSyntaxError(`${opt.name} must contain ${opt.minLength} through ${opt.maxLength} characters.`);
+					err(`${opt.name} must contain ${opt.minLength} through ${opt.maxLength} characters.`);
 				}
 				break;
 			case 'pins':
 				if (raw !== undefined && raw.trim() !== '') {
 					const list = raw.split(',').map((p) => p.trim());
-					if (list.length > opt.maxItems) throw new SchematicSyntaxError(`${opt.name} supports at most ${opt.maxItems} IC pins.`);
+					if (list.length > opt.maxItems) err(`${opt.name} supports at most ${opt.maxItems} IC pins.`);
 					for (const pin of list) {
-						if (!PIN_RE.test(pin)) throw new SchematicSyntaxError(`Invalid IC pin name ${pin || '(empty)'}.`);
-						if (opt.reserved.includes(pin)) throw new SchematicSyntaxError(`IC pin ${pin} collides with the reserved ${pin} alias. Use ${pin}1 or another pin name.`);
-						if (seenPins.has(pin)) throw new SchematicSyntaxError(`Duplicate IC pin ${pin}.`);
+						if (!PIN_RE.test(pin)) err(`Invalid IC pin name ${pin || '(empty)'}.`);
+						if (opt.reserved.includes(pin)) err(`IC pin ${pin} collides with the reserved ${pin} alias. Use ${pin}1 or another pin name.`);
+						if (seenPins.has(pin)) err(`Duplicate IC pin ${pin}.`);
 						seenPins.add(pin);
 						icPins.push(pin);
 					}
@@ -268,16 +272,16 @@ export function describeComponentPorts(kind: string, options: Readonly<Record<st
 			case 'rows':
 				if (raw !== undefined && raw.trim() !== '') {
 					const list = raw.split(';').map((r) => r.trim());
-					if (list.length > opt.maxItems) throw new SchematicSyntaxError(`${opt.name} supports at most ${opt.maxItems} rows.`);
+					if (list.length > opt.maxItems) err(`${opt.name} supports at most ${opt.maxItems} rows.`);
 					for (const r of list) {
-						if (r === '' || r.length > opt.maxLength) throw new SchematicSyntaxError(`${opt.name} rows must contain 1 through ${opt.maxLength} characters.`);
+						if (r === '' || r.length > opt.maxLength) err(`${opt.name} rows must contain 1 through ${opt.maxLength} characters.`);
 					}
 				}
 				break;
 		}
 	}
 	if (kind === 'ic') {
-		if (icPins.length === 0) throw new SchematicSyntaxError('An IC must declare at least one pin.');
+		if (icPins.length === 0) err('An IC must declare at least one pin.');
 		return icPins;
 	}
 	if (schema.family === 'uml') return ['left', 'right', 'top', 'bottom'];

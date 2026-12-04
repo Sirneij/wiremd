@@ -23,8 +23,8 @@ const mutants = [
 	{
 		name: "a misspelled budget field fails instead of being ignored",
 		file: "src/limits.ts",
-		from: "\t\tif (!CONFIGURABLE_LIMITS.includes(name)) throw new SchematicSyntaxError",
-		to: "\t\tif (false && !CONFIGURABLE_LIMITS.includes(name)) throw new SchematicSyntaxError",
+		from: "\t\tif (!CONFIGURABLE_LIMITS.includes(name)) fail",
+		to: "\t\tif (false && !CONFIGURABLE_LIMITS.includes(name)) fail",
 		tests: ["tests/regressions.test.ts"]
 	},
 	{
@@ -128,15 +128,15 @@ const mutants = [
 	{
 		name: "the SVG writer refuses a chunk that overruns the budget",
 		file: "src/renderer.ts",
-		from: "\t\t\tif (written > rem) throw this.overBudget();",
-		to: "\t\t\tif (false) throw this.overBudget();",
+		from: "\t\tif (bytes > this.limit - this.at) {",
+		to: "\t\tif (false) {",
 		tests: ["tests/byte-writer.test.ts"]
 	},
 	{
 		name: "a rejected SVG append commits nothing",
 		file: "src/renderer.ts",
-		from: "\t\t\tif (written > rem) throw this.overBudget();",
-		to: "\t\t\tif (written > rem) { this.at += written; throw this.overBudget(); }",
+		from: "\t\tif (bytes > this.limit - this.at) {",
+		to: "\t\tif (bytes > this.limit - this.at) { this.at += bytes;",
 		tests: ["tests/byte-writer.test.ts"]
 	},
 	{
@@ -177,15 +177,15 @@ const mutants = [
 	{
 		name: "shared terminals must unify inferred nets",
 		file: "src/parser.ts",
-		from: "if (o === undefined) terminals.set(k, i);\n\t\t\telse uf.join(i, o);",
-		to: "if (o === undefined) terminals.set(k, i);\n\t\t\telse uf.join(i, i);",
+		from: "\t\ttie(terminals, `${c.from.componentId}.${c.from.port}`, i);\n\t\ttie(terminals, `${c.to.componentId}.${c.to.port}`, i);",
+		to: "",
 		tests: ["tests/topology.test.ts"]
 	},
 	{
 		name: "equal explicit net names must unify disconnected terminals",
 		file: "src/parser.ts",
-		from: "if (o === undefined) names.set(c.net, i);\n\t\t\telse uf.join(i, o);",
-		to: "if (o === undefined) names.set(c.net, i);\n\t\t\telse uf.join(i, i);",
+		from: "\t\tif (c.net !== undefined) tie(names, c.net, i);",
+		to: "",
 		tests: ["tests/topology.test.ts"]
 	},
 	{
@@ -366,8 +366,8 @@ const mutants = [
 	{
 		name: "an unknown endpoint is reported at its token",
 		file: "src/parser.ts",
-		from: "throw new SchematicSyntaxError(`Unknown component ${ep.componentId}.`, cn.line, sp, 'reference');",
-		to: "throw new SchematicSyntaxError(`Unknown component ${ep.componentId}.`, cn.line, undefined, 'reference');",
+		from: "fail(`Unknown component ${ep.componentId}.`, cn.line, span(meta.line, isTo ? meta.syn.toId : meta.syn.fromId, (s) => (isTo ? (s as Extract<DeclarationSyntax, { form: 'connection' }>).toId : (s as Extract<DeclarationSyntax, { form: 'connection' }>).fromId)), 'reference');",
+		to: "fail(`Unknown component ${ep.componentId}.`, cn.line, undefined, 'reference');",
 		tests: ["tests/diagnose.test.ts"]
 	},
 	{
@@ -394,8 +394,8 @@ const mutants = [
 	{
 		name: "copied coordinates are offset by the instance position",
 		file: "src/parser.ts",
-		from: "fromMilli(parseMilli(syntax.x.text) + dx)",
-		to: "fromMilli(parseMilli(syntax.x.text))",
+		from: "coord(syntax.x.text, dx)",
+		to: "coord(syntax.x.text, 0)",
 		tests: ["tests/subcircuit.test.ts"]
 	},
 	{
@@ -520,8 +520,8 @@ const mutants = [
 	{
 		name: "a lead of another net is contact, not open board",
 		file: "src/route.ts",
-		from: "\t\t\t\t\t\tif ((flags & OTHER_END) !== 0) pen += contact;",
-		to: "\t\t\t\t\t\tif ((flags & OTHER_END) !== 0) pen += 0;",
+		from: "\t\t\t\t\t\telse if ((flags & OTHER_END) !== 0) pen += contact;",
+		to: "\t\t\t\t\t\telse if ((flags & OTHER_END) !== 0) pen += 0;",
 		tests: ["tests/layout.test.ts","tests/regressions.test.ts","tests/route.test.ts","tests/trunk.test.ts"]
 	},
 	{
@@ -597,8 +597,8 @@ const mutants = [
 	{
 		name: "a register numbers its extra inputs from two",
 		file: "src/symbols/logic.ts",
-		from: "left: ['in', ...range('in', c.inputs).slice(1)],",
-		to: "left: ['in', ...range('in', c.inputs)],",
+		from: "return mk(['in', ...range('in', c.inputs).slice(1)],",
+		to: "return mk(['in', ...range('in', c.inputs)],",
 		tests: ["tests/ports.test.ts","tests/regressions.test.ts","tests/layout.test.ts"]
 	},
 	{
@@ -681,8 +681,8 @@ const mutants = [
 	{
 		name: "a junction's text sits beside its dot",
 		file: "src/layout.ts",
-		from: "\tif (component.kind === 'junction') {\n\t\treturn {",
-		to: "\tif (component.kind === 'nothing') {\n\t\treturn {",
+		from: "\tconst j = !centred && component.kind === 'junction';",
+		to: "\tconst j = !centred && component.kind === 'nothing';",
 		tests: ["tests/regressions.test.ts","tests/trunk.test.ts","tests/layout.test.ts"]
 	},
 	{
@@ -961,14 +961,14 @@ const mutants = [
 	{
 		name: "a part declared without a label has the empty label",
 		file: "src/parser.ts",
-		from: "label: syntax.label?.text ?? ''",
-		to: "label: syntax.label?.text ?? syntax.id.text",
+		from: "const label = syntax.label?.text ?? '';",
+		to: "const label = syntax.label?.text ?? syntax.id.text;",
 		tests: ["tests/labels.test.ts"]
 	},
 	{
 		name: "a part without a label draws no label row",
 		file: "src/renderer.ts",
-		from: "${ts}>${id}</text>${c.label === '' ? '' :",
+		from: "${ts}>${id}</text>${lblHtml === '' ? '' :",
 		to: "${ts}>${id}</text>${false ? '' :",
 		tests: ["tests/labels.test.ts"]
 	},
@@ -1038,7 +1038,7 @@ const mutants = [
 	{
 		name: "a ports error carries no line, since there is no document",
 		file: "src/schema.ts",
-		from: "if (!byName.has(key)) throw new SchematicSyntaxError(`Option ${key} is not supported.`);",
+		from: "if (!byName.has(key)) err(`Option ${key} is not supported.`);",
 		to: "if (!byName.has(key)) throw new SchematicSyntaxError(`Option ${key} is not supported.`, 1);",
 		tests: ["tests/schema.test.ts"]
 	}

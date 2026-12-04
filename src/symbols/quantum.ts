@@ -1,5 +1,6 @@
+import { fail } from '../limits.js';
 import { mathLabelTextWidthAt, renderMathLabelTspans } from '../math-label.js';
-import { NAMED_QUANTUM_GATE_KINDS, SchematicSyntaxError, type QuantumGateComponent, type QuantumSpecialComponent } from '../types.js';
+import { NAMED_QUANTUM_GATE_KINDS, type QuantumGateComponent, type QuantumSpecialComponent } from '../types.js';
 import { toMilli } from '../geom.js';
 import { C, colorAttributes, count, enumOption, fit, fitText, includesValue, indexed, n, only, orientation, P, port, R, T, u, width, type KindDef, type LocalPort } from './common.js';
 
@@ -122,12 +123,12 @@ function specialPorts(c: QuantumSpecialComponent): LocalPort[] {
 const special: KindDef<QuantumSpecialComponent> = {
 	parse(kind, common, options, line) {
 		only(options, ['control', 'operator', 'controls', 'targets', 'wires', 'width', 'orientation', 'fit'], line);
-		if (options.has('fit') && !MULTI.has(kind)) throw new SchematicSyntaxError(`Option fit is not supported for ${kind}; it lines up the rails of a gate that spans several qubits.`, line);
-		if (options.has('control') && kind !== 'control' && kind !== 'controlled') throw new SchematicSyntaxError(`Option control is not supported for ${kind}.`, line);
-		if (options.has('operator') && kind !== 'controlled') throw new SchematicSyntaxError(`Option operator is not supported for ${kind}.`, line);
-		if ((options.has('controls') || options.has('targets')) && !COUNTED.has(kind)) throw new SchematicSyntaxError(`Control/target counts are not supported for ${kind}.`, line);
-		if (options.has('wires') && kind !== 'barrier' && kind !== 'delay') throw new SchematicSyntaxError(`Option wires is not supported for ${kind}.`, line);
-		if (options.has('width') && kind !== 'classical-register') throw new SchematicSyntaxError(`Option width is not supported for ${kind}.`, line);
+		if (options.has('fit') && !MULTI.has(kind)) fail(`Option fit is not supported for ${kind}; it lines up the rails of a gate that spans several qubits.`, line);
+		if (options.has('control') && kind !== 'control' && kind !== 'controlled') fail(`Option control is not supported for ${kind}.`, line);
+		if (options.has('operator') && kind !== 'controlled') fail(`Option operator is not supported for ${kind}.`, line);
+		if ((options.has('controls') || options.has('targets')) && !COUNTED.has(kind)) fail(`Control/target counts are not supported for ${kind}.`, line);
+		if (options.has('wires') && kind !== 'barrier' && kind !== 'delay') fail(`Option wires is not supported for ${kind}.`, line);
+		if (options.has('width') && kind !== 'classical-register') fail(`Option width is not supported for ${kind}.`, line);
 		const controlType = enumOption(options.get('control'), 'positive', ['positive', 'negative', 'classical'] as const, 'control', line);
 		const ctrl = CONTROLLED.has(kind);
 		const comp: QuantumSpecialComponent = {
@@ -140,7 +141,7 @@ const special: KindDef<QuantumSpecialComponent> = {
 			...orientation(options, line),
 			...fit(options, line)
 		};
-		if (kind === 'classical-register' && comp.width < 2) throw new SchematicSyntaxError('Classical register width must be at least 2.', line);
+		if (kind === 'classical-register' && comp.width < 2) fail('Classical register width must be at least 2.', line);
 		if (kind === 'control' || kind === 'controlled') comp.controlType = controlType;
 		const op = options.get('operator');
 		if (op !== undefined) comp.operator = op;

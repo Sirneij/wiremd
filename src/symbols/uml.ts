@@ -1,7 +1,7 @@
+import { fail } from '../limits.js';
 import { toMilli } from '../geom.js';
 import { mathLabelTextWidthAt, renderMathLabelTspans } from '../math-label.js';
 import {
-	SchematicSyntaxError,
 	UML_COMPONENT_KINDS,
 	type UmlActorComponent,
 	type UmlClassComponent,
@@ -17,9 +17,9 @@ const ROW = 16;
 function rows(value: string | undefined, name: string, line: number): readonly string[] {
 	if (value === undefined || value.trim() === '') return [];
 	const list = value.split(';').map((r) => r.trim());
-	if (list.length > 64) throw new SchematicSyntaxError(`${name} supports at most 64 rows.`, line);
+	if (list.length > 64) fail(`${name} supports at most 64 rows.`, line);
 	for (const r of list) {
-		if (r === '' || r.length > 256) throw new SchematicSyntaxError(`${name} rows must contain 1 through 256 characters.`, line);
+		if (r === '' || r.length > 256) fail(`${name} rows must contain 1 through 256 characters.`, line);
 	}
 	return list;
 }
@@ -27,7 +27,7 @@ function rows(value: string | undefined, name: string, line: number): readonly s
 function dimension(value: string | undefined, fallback: number, name: string, line: number): number {
 	if (value === undefined) return fallback;
 	const v = Number(value);
-	if (!/^\d+(?:\.\d+)?$/.test(value) || v < 24 || v > 2048) throw new SchematicSyntaxError(`${name} must be a finite number from 24 through 2048.`, line);
+	if (!/^\d+(?:\.\d+)?$/.test(value) || v < 24 || v > 2048) fail(`${name} must be a finite number from 24 through 2048.`, line);
 	return v;
 }
 
@@ -159,7 +159,7 @@ const uml: KindDef<UmlComponent> = {
 			const attributes = rows(options.get('attributes'), 'attributes', line);
 			const operations = rows(options.get('operations'), 'operations', line);
 			const stereotype = options.get('stereotype') ?? (kind === 'interface' || kind === 'enumeration' || kind === 'datatype' ? kind : undefined);
-			if (stereotype !== undefined && (stereotype === '' || stereotype.length > 128)) throw new SchematicSyntaxError('stereotype must contain 1 through 128 characters.', line);
+			if (stereotype !== undefined && (stereotype === '' || stereotype.length > 128)) fail('stereotype must contain 1 through 128 characters.', line);
 			const calc = Math.max(120, widest(common.label, [...attributes, ...operations], stereotype) + 24);
 			const comp: UmlClassComponent = {
 				kind: kind as UmlClassComponent['kind'],

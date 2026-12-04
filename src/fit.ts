@@ -1,8 +1,8 @@
+import { fail } from './limits.js';
 import { fromMilli, roundDiv, toMilli } from './geom.js';
 import { distributed } from './symbols/common.js';
 import { definition, resolvePlaced } from './symbols/index.js';
 import {
-	SchematicSyntaxError,
 	type DigitalComponent,
 	type IcComponent,
 	type QuantumGateComponent,
@@ -72,7 +72,7 @@ function fitRails(c: QuantumGateComponent | QuantumSpecialComponent, connections
 		const [uv, ui] = order[i - 1]!;
 		const [lv, li] = order[i]!;
 		if (lv - uv < FIT_GAP * 1000) {
-			throw new SchematicSyntaxError(
+			fail(
 				`${c.id} cannot line up rails ${ui + 1} and ${li + 1} with their wires: they arrive ${u(lv - uv)} units apart, and rails need at least ${FIT_GAP}. Move the wire on rail ${li + 1} to y >= ${u(uv + FIT_GAP * 1000)}, or remove fit=wires.`,
 				c.line,
 				undefined,
@@ -101,7 +101,7 @@ function fitRows(c: IcComponent | DigitalComponent, connections: readonly Schema
 			if (lo - up >= FIT_GAP * 1000) continue;
 			const above = terms[i - 1]!.id;
 			const below = terms[i]!.id;
-			throw new SchematicSyntaxError(
+			fail(
 				lo <= up
 					? `${c.id} cannot line up ${below} with its wire: it arrives at y=${u(lo)}, ${lo === up ? 'level with' : 'above'} ${above}'s at y=${u(up)}, but ${below} sits below ${above} on ${c.id}'s ${side} side. Swap the wires, reorder the pins, or remove fit=wires.`
 					: `${c.id} cannot line up ${below} with its wire: it arrives ${u(lo - up)} units below ${above}'s, and pins need at least ${FIT_GAP}. Move the wire on ${below} to y >= ${u(up + FIT_GAP * 1000)}, or remove fit=wires.`,
