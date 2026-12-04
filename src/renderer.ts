@@ -1,4 +1,4 @@
-import { fmt, toMilli } from './geom.js';
+import { fmt, rotate } from './geom.js';
 import {
 	connectionLabelPoint,
 	formatNumber as svgNumber,
@@ -10,7 +10,7 @@ import {
 	validateSchematicGeometry,
 	type RoutedConnection
 } from './layout.js';
-import {
+import { fail,
 	MAX_SCHEMATIC_SVG_OUTPUT_BYTES,
 	normalizeSchematicCanvas,
 	normalizeSchematicTitle,
@@ -20,12 +20,11 @@ import {
 import { assertParsedSchematicDocument } from './parser.js';
 import { parsedSchematicGeometry } from './route-cache.js';
 import { colorAttributes, TEXT_PAINT } from './symbols/common.js';
-import { definition, halfExtents, placedPorts, turnOf } from './symbols/index.js';
+import { definition, turnOf } from './symbols/index.js';
 import {
 	QUANTUM_GATE_KINDS,
 	SCHEMD_OUTPUT_MODES,
 	SCHEMD_SEMANTIC_HOOKS,
-	SchematicSyntaxError,
 	type CompileSchematicOptions,
 	type QuantumGateComponent,
 	type SchematicBounds,
@@ -71,9 +70,29 @@ const NODE_HOOK = 1;
 const PORT_HOOK = 2;
 const WIRE_HOOK = 4;
 
-const UTF8_ENC = new TextEncoder();
-const UTF8_DEC = new TextDecoder();
-const UTF8_SCRATCH = new Uint8Array(65_536);
+const NON_ASCII = /[^\x00-\x7f]/;
+
+function utf8Fix(s: string): { text: string; extra: number } {
+	let extra = 0;
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < s.length; i += 1) {
+		const c = s.charCodeAt(i);
+		if (c < 0x80) continue;
+		if (c < 0x800) extra += 1;
+		else {
+			extra += 2;
+			if ((c & 0xf800) === 0xd800) {
+				if (c <= 0xdbff && (s.charCodeAt(i + 1) & 0xfc00) === 0xdc00) i += 1;
+				else {
+					out += `${s.slice(last, i)}\ufffd`;
+					last = i + 1;
+				}
+			}
+		}
+	}
+	return { text: last > 0 ? out + s.slice(last) : s, extra };
+}
 
 export class BoundedSvgWriter {
 	private readonly chunks: string[] = [];
@@ -84,37 +103,20 @@ export class BoundedSvgWriter {
 		this.limit = limitBytes;
 	}
 
-	private overBudget(): SchematicSyntaxError {
-		return new SchematicSyntaxError(`Compiled SVG exceeds the ${this.limit.toLocaleString('en-US')} byte output limit.`);
-	}
-
-	append(chunk: string): void {
-		const len = chunk.length;
-		if (len === 0) return;
-		const rem = this.limit - this.at;
-		if (len > rem) throw this.overBudget();
-		let written = 0;
-		let pos = 0;
-		let out = '';
-		let dirty = false;
-		while (pos < len) {
-			let end = Math.min(len, pos + 21_845);
-			if (end < len && chunk.charCodeAt(end - 1) >= 0xd800 && chunk.charCodeAt(end - 1) <= 0xdbff) end -= 1;
-			const slice = pos === 0 && end === len ? chunk : chunk.slice(pos, end);
-			const n = UTF8_ENC.encodeInto(slice, UTF8_SCRATCH).written;
-			written += n;
-			if (written > rem) throw this.overBudget();
-			if (n !== slice.length) {
-				if (!dirty) {
-					out = chunk.slice(0, pos);
-					dirty = true;
-				}
-				out += UTF8_DEC.decode(UTF8_SCRATCH.subarray(0, n));
-			} else if (dirty) out += slice;
-			pos = end;
+	append(chunk: string, knownBytes?: number): void {
+		if (chunk.length === 0) return;
+		let text = chunk;
+		let bytes = knownBytes ?? chunk.length;
+		if (knownBytes === undefined && NON_ASCII.test(chunk)) {
+			const fixed = utf8Fix(chunk);
+			text = fixed.text;
+			bytes = text.length + fixed.extra;
 		}
-		this.chunks.push(dirty ? out : chunk);
-		this.at += written;
+		if (bytes > this.limit - this.at) {
+			fail(`Compiled SVG exceeds the ${this.limit.toLocaleString('en-US')} byte output limit.`);
+		}
+		this.chunks.push(text);
+		this.at += bytes;
 	}
 
 	finish(): string {
@@ -127,26 +129,26 @@ export class BoundedSvgWriter {
 }
 
 function normalizeCompileOptions(value: unknown): NormalizedCompileOptions {
-	if (typeof value !== 'object' || value === null) throw new SchematicSyntaxError('Render options must be an object.');
+	if (typeof value !== 'object' || value === null) fail('Render options must be an object.');
 	const c = value as Record<string, unknown>;
 	const bounds = normalizeSchematicCanvas(c.bounds, 'Render');
 	const title = normalizeSchematicTitle(c.title, 'Render');
 	const idPrefix = c.idPrefix;
 	if (idPrefix !== undefined && (typeof idPrefix !== 'string' || idPrefix.length > 128)) {
-		throw new SchematicSyntaxError('Render idPrefix must be a string of at most 128 characters.');
+		fail('Render idPrefix must be a string of at most 128 characters.');
 	}
 	const mode = c.mode;
 	if (mode !== undefined && (typeof mode !== 'string' || !SCHEMD_OUTPUT_MODES.includes(mode as SchemdOutputMode))) {
-		throw new SchematicSyntaxError('Render mode must be one of: default, embedded-css, or full.');
+		fail('Render mode must be one of: default, embedded-css, or full.');
 	}
 	let mask = 7;
 	const rawHooks = c.semanticHooks;
 	if (rawHooks !== undefined) {
-		if (!Array.isArray(rawHooks)) throw new SchematicSyntaxError('Render semanticHooks must be an array.');
+		if (!Array.isArray(rawHooks)) fail('Render semanticHooks must be an array.');
 		mask = 0;
 		for (const hook of rawHooks) {
 			if (typeof hook !== 'string' || !SCHEMD_SEMANTIC_HOOKS.includes(hook as SchematicSemanticHook)) {
-				throw new SchematicSyntaxError('Render semanticHooks may contain only: nodes, ports, or wires.');
+				fail('Render semanticHooks may contain only: nodes, ports, or wires.');
 			}
 			mask |= hook === 'nodes' ? NODE_HOOK : hook === 'ports' ? PORT_HOOK : WIRE_HOOK;
 		}
@@ -190,9 +192,8 @@ function visiblePath(c: SchematicConnection, route: RoutedConnection): string {
 	}
 	if (et > 0) {
 		const p = inset(route.points.at(-1)!, route.points.at(-2)!, et);
-		if (/ H -?[\d.]+$/.test(d)) d = d.replace(/-?[\d.]+$/, svgNumber(p.x));
-		else if (/ V -?[\d.]+$/.test(d)) d = d.replace(/-?[\d.]+$/, svgNumber(p.y));
-		else d = d.replace(/-?[\d.]+ -?[\d.]+$/, `${svgNumber(p.x)} ${svgNumber(p.y)}`);
+		const m = / ([HV]) -?[\d.]+$/.exec(d);
+		d = m !== null ? d.replace(/-?[\d.]+$/, svgNumber(m[1] === 'H' ? p.x : p.y)) : d.replace(/-?[\d.]+ -?[\d.]+$/, `${svgNumber(p.x)} ${svgNumber(p.y)}`);
 	}
 	return d;
 }
@@ -272,15 +273,14 @@ function compactConnectionMarkup(
 }
 
 function componentMetadata(c: SchematicComponent): string {
-	if (isDigitalComponent(c)) return [c.variant, c.width > 1 ? `${c.width} bit` : ''].filter(Boolean).join(', ');
+	const join = (...xs: (string | false | undefined)[]) => xs.filter(Boolean).join(', ');
+	if (isDigitalComponent(c)) return join(c.variant, c.width > 1 && `${c.width} bit`);
 	if (isQuantumSpecial(c)) {
-		return [c.operator, c.controlType, c.controls > 0 ? `${c.controls} controls` : '', c.targets > 0 ? `${c.targets} targets` : '', c.width > 1 ? `${c.width} bit` : '']
-			.filter(Boolean)
-			.join(', ');
+		return join(c.operator, c.controlType, c.controls > 0 && `${c.controls} controls`, c.targets > 0 && `${c.targets} targets`, c.width > 1 && `${c.width} bit`);
 	}
 	if ((QUANTUM_GATE_KINDS as readonly string[]).includes(c.kind)) {
 		const g = c as QuantumGateComponent;
-		return [g.parameter, g.phase, g.matrix].filter(Boolean).join(', ');
+		return join(g.parameter, g.phase, g.matrix);
 	}
 	if (c.kind === 'ic') return `${c.pins.left.length + c.pins.right.length + c.pins.top.length + c.pins.bottom.length} pins`;
 	if ('variant' in c && !isUmlComponent(c)) return String(c.variant);
@@ -345,7 +345,16 @@ export function renderSchematicSized(document: SchematicDocument, options: Compi
 		const key = definition(c).symbol?.(c);
 		if (key !== undefined && !reusableSymbols.has(key)) reusableSymbols.set(key, { id: `${safePrefix}-symbol-${key}`, component: c });
 	}
-	const title = escapeXml(norm.title);
+	let extra = 0;
+	const chk = (s: string, mult = 1): string => {
+		if (NON_ASCII.test(s)) {
+			const r = utf8Fix(s);
+			extra += r.extra * mult;
+			return r.text;
+		}
+		return s;
+	};
+	const title = chk(escapeXml(norm.title), 2);
 	const nComp = document.components.length;
 	const nConn = document.connections.length;
 	const desc = `${nComp} component${nComp === 1 ? '' : 's'} and ${nConn} connection${nConn === 1 ? '' : 's'}.`;
@@ -355,7 +364,7 @@ export function renderSchematicSized(document: SchematicDocument, options: Compi
 	const vecPaint = 'class="schematic-token" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" style="stroke:var(--schematic-vector,currentColor)"';
 	const ndPaint = `class="schematic-token schematic-node-fill" ${TEXT_PAINT} style="fill:var(--schematic-vector,currentColor)"`;
 	for (const { id, component } of reusableSymbols.values()) {
-		symDefs += `<g id="${id}">${definition(component).draw(component, vecPaint, ndPaint)}</g>`;
+		symDefs += `<g id="${id}">${chk(definition(component).draw(component, vecPaint, ndPaint))}</g>`;
 	}
 	const usedMarkers = new Set<SchematicSignalMarker>();
 	for (const c of document.connections) {
@@ -370,65 +379,61 @@ export function renderSchematicSized(document: SchematicDocument, options: Compi
 		? `<style>${STATIC_SVG_STYLES}${portHooks ? HOOK_SVG_STYLES : ''}${INTERACTIVE_SVG_STYLES}</style><pattern id="${gridId}" width="20" height="20" patternUnits="userSpaceOnUse"><path class="schematic-grid-line" d="M20 0H0V20" /></pattern><filter id="${glowId}" x="-30%" y="-30%" width="160%" height="160%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="2.2" result="blur" /><feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge></filter>`
 		: '';
 	const defs = `${embeddedDefs}${markerDefs}${symDefs}`;
-	writer.append(
-		`<figure class="schematic-frame"${hooks ? ' data-schematic' : ''}><svg class="schematic-svg" xmlns="http://www.w3.org/2000/svg" viewBox="${sheet.x} ${sheet.y} ${sheet.width} ${sheet.height}" width="${sheet.width}" height="${sheet.height}" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" font-family="${MATH_LABEL_FONT_FAMILY}" role="${hooks ? 'group' : 'img'}" aria-labelledby="${titleId} ${descId}" preserveAspectRatio="xMidYMid meet"><title id="${titleId}">${title}</title><desc id="${descId}">${desc}</desc>${defs === '' ? '' : `<defs>${defs}</defs>`}${styles ? `<rect class="schematic-surface"${origin} width="100%" height="100%" /><rect class="schematic-grid"${origin} width="100%" height="100%" fill="url(#${gridId})" />` : ''}<g class="schematic-vectors">`
-	);
+	let compBuf = `<figure class="schematic-frame"${hooks ? ' data-schematic' : ''}><svg class="schematic-svg" xmlns="http://www.w3.org/2000/svg" viewBox="${sheet.x} ${sheet.y} ${sheet.width} ${sheet.height}" width="${sheet.width}" height="${sheet.height}" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" font-family="${MATH_LABEL_FONT_FAMILY}" role="${hooks ? 'group' : 'img'}" aria-labelledby="${titleId} ${descId}" preserveAspectRatio="xMidYMid meet"><title id="${titleId}">${title}</title><desc id="${descId}">${desc}</desc>${defs === '' ? '' : `<defs>${defs}</defs>`}${styles ? `<rect class="schematic-surface"${origin} width="100%" height="100%" /><rect class="schematic-grid"${origin} width="100%" height="100%" fill="url(#${gridId})" />` : ''}<g class="schematic-vectors">`;
 	if (wireHooks) {
-		for (let i = 0; i < nConn; i += 1) writer.append(connectionMarkup(document.connections[i]!, routedConnections[i]!, i, safePrefix, glowId));
+		for (let i = 0; i < nConn; i += 1) compBuf += chk(connectionMarkup(document.connections[i]!, routedConnections[i]!, i, safePrefix, glowId));
 	} else if (nConn > 0) {
-		writer.append(compactConnectionMarkup(document.connections, routedConnections, safePrefix, norm.mode === 'embedded-css', glowId));
+		compBuf += chk(compactConnectionMarkup(document.connections, routedConnections, safePrefix, norm.mode === 'embedded-css', glowId));
 	}
-	const batchLimit = Math.min(16384, Math.max(256, norm.limits.svgOutputBytes));
-	let compBuf = '';
+	const limitBytes = norm.limits.svgOutputBytes;
 	for (let i = 0; i < nComp; i += 1) {
 		const c = document.components[i]!;
 		const def = definition(c);
 		const key = def.symbol?.(c);
 		const symbolId = key === undefined ? undefined : reusableSymbols.get(key)?.id;
-		const id = escapeXml(c.id);
-		const rot = turnOf(c) * 90;
-		const vecTrans = rot === 0 ? '' : ` transform="rotate(${rot})"`;
+		const id = c.id;
+		const turn = turnOf(c);
+		const vecTrans = turn === 0 ? '' : ` transform="rotate(${turn * 90})"`;
 		const vecId = styles ? `${safePrefix}-node-${i}-vector` : '';
 		const vecIdAttr = styles ? ` id="${vecId}"` : '';
 		const dataAttr = nodeHooks
-			? ` data-node-id="${id}" data-node-kind="${c.kind}" data-node-label="${escapeXml(c.label)}" data-component="${id}" data-kind="${c.kind}" data-source-line="${c.line}"${'orientation' in c && c.orientation !== undefined ? ` data-orientation="${c.orientation}"` : ''}${'fit' in c && c.fit !== undefined ? ` data-fit="${c.fit}"` : ''}`
+			? ` data-node-id="${id}" data-node-kind="${c.kind}" data-node-label="${chk(escapeXml(c.label))}" data-component="${id}" data-kind="${c.kind}" data-source-line="${c.line}"${'orientation' in c && c.orientation !== undefined ? ` data-orientation="${c.orientation}"` : ''}${'fit' in c && c.fit !== undefined ? ` data-fit="${c.fit}"` : ''}`
 			: '';
 		let a11y = '';
 		if (hooks) {
 			const meta = componentMetadata(c);
-			a11y = `${portHooks ? '' : ' tabindex="0"'} role="group" aria-label="${escapeXml(`${c.id}, ${c.kind}${c.label === '' ? '' : `, ${mathLabelText(c.label)}`}${meta === '' ? '' : `, ${meta}`}`)}"`;
+			a11y = chk(`${portHooks ? '' : ' tabindex="0"'} role="group" aria-label="${escapeXml(`${c.id}, ${c.kind}${c.label === '' ? '' : `, ${mathLabelText(c.label)}`}${meta === '' ? '' : `, ${meta}`}`)}"`);
 		}
 		let hotspots = '';
 		if (portHooks) {
-			const x0 = toMilli(c.x);
-			const y0 = toMilli(c.y);
 			const pPaint = colorAttributes(c.color, 'schematic-port-hotspot');
-			for (const p of placedPorts(c)) {
+			for (const p of def.ports(c)) {
+				const pt = turn === 0 ? p : rotate(p, turn);
 				const pid = escapeXml(p.id);
-				hotspots += `<circle ${pPaint} cx="${fmt(p.point.x - x0)}" cy="${fmt(p.point.y - y0)}" r="${PORT_HOTSPOT_RADIUS}" fill="transparent" stroke="transparent" stroke-width="8" vector-effect="non-scaling-stroke" pointer-events="all" data-port-id="${pid}" data-parent-node="${id}" tabindex="0" role="button" aria-label="${id} port ${pid}" />`;
+				hotspots += `<circle ${pPaint} cx="${fmt(pt.x)}" cy="${fmt(pt.y)}" r="${PORT_HOTSPOT_RADIUS}" fill="transparent" stroke="transparent" stroke-width="8" vector-effect="non-scaling-stroke" pointer-events="all" data-port-id="${pid}" data-parent-node="${id}" tabindex="0" role="button" aria-label="${id} port ${pid}" />`;
 			}
 		}
 		const vector =
 			symbolId === undefined
-				? `<g${vecIdAttr} class="schematic-component-vector"${vecTrans}>${def.draw(c, colorAttributes(c.color), colorAttributes(c.color, 'schematic-node-fill'))}</g>`
+				? `<g${vecIdAttr} class="schematic-component-vector"${vecTrans}>${chk(def.draw(c, colorAttributes(c.color), colorAttributes(c.color, 'schematic-node-fill')))}</g>`
 				: `<use${vecIdAttr} ${colorAttributes(c.color, 'schematic-component-vector')} href="#${symbolId}"${vecTrans} />`;
+		const inner = def.inner === undefined ? '' : chk(def.inner(c));
 		let extLabels = '';
 		if (!isUmlComponent(c)) {
 			const isJunc = c.kind === 'junction';
-			const hh = isJunc ? 0 : halfExtents(c)[1];
+			const hh = isJunc ? 0 : def.extents(c)[turn & 1 ? 0 : 1];
 			const dy = isJunc ? -27_000 : -hh - 10_000;
 			const ly = isJunc ? -10_000 : hh + 19_000;
 			const tx = isJunc ? 10 : 0;
 			const ts = isJunc ? ' style="text-anchor:start"' : '';
-			const lbls = `<text class="schematic-designator" x="${tx}" y="${fmt(dy)}"${ts}>${id}</text>${c.label === '' ? '' : `<text class="schematic-label" x="${tx}" y="${fmt(ly)}"${ts}>${renderMathLabelTspans(c.label)}</text>`}`;
+			const lblHtml = c.label === '' ? '' : chk(renderMathLabelTspans(c.label));
+			const lbls = `<text class="schematic-designator" x="${tx}" y="${fmt(dy)}"${ts}>${id}</text>${lblHtml === '' ? '' : `<text class="schematic-label" x="${tx}" y="${fmt(ly)}"${ts}>${lblHtml}</text>`}`;
 			extLabels = styles ? lbls : `<g ${TEXT_PAINT} text-anchor="middle" font-size="12">${lbls}</g>`;
 		}
-		compBuf += `<g class="schematic-component"${dataAttr} transform="translate(${svgNumber(c.x)} ${svgNumber(c.y)})"${a11y}>${vector}${styles ? glowUse(vecId, glowId) : ''}${def.inner?.(c) ?? ''}${extLabels}${hotspots}</g>`;
-		if (compBuf.length >= batchLimit) {
-			writer.append(compBuf);
-			compBuf = '';
-		}
+		compBuf += `<g class="schematic-component"${dataAttr} transform="translate(${svgNumber(c.x)} ${svgNumber(c.y)})"${a11y}>${vector}${styles ? glowUse(vecId, glowId) : ''}${inner}${extLabels}${hotspots}</g>`;
+		if (compBuf.length + extra > limitBytes) writer.append(compBuf, compBuf.length + extra);
 	}
-	writer.append(`${compBuf}</g></svg><figcaption>${title}</figcaption></figure>`);
+	const out = `${compBuf}</g></svg><figcaption>${title}</figcaption></figure>`;
+	writer.append(out, out.length + extra);
 	return { svg: writer.finish(), byteLength: writer.byteLength, sheet };
 }

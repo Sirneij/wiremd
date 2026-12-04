@@ -1,3 +1,4 @@
+import { fail } from '../limits.js';
 import { toMilli } from '../geom.js';
 import {
 	ADDER_TYPES,
@@ -6,7 +7,6 @@ import {
 	FLIPFLOP_TYPES,
 	LOGIC_STATES,
 	MUX_TYPES,
-	SchematicSyntaxError,
 	type ClassicalGateComponent,
 	type DigitalComponent
 } from '../types.js';
@@ -54,7 +54,7 @@ const gate: KindDef<ClassicalGateComponent> = {
 	parse(kind, common, options, line) {
 		only(options, ['inputs', 'outputs', 'standard', 'orientation'], line);
 		const standard = options.get('standard') ?? 'ieee';
-		if (standard !== 'ieee' && standard !== 'iec') throw new SchematicSyntaxError('standard must be ieee or iec.', line);
+		if (standard !== 'ieee' && standard !== 'iec') fail('standard must be ieee or iec.', line);
 		return {
 			kind: kind as ClassicalGateComponent['kind'],
 			...common,
@@ -125,34 +125,35 @@ const LOGIC_TEXT: Readonly<Record<string, string>> = { high: '1', low: '0', 'hig
 const range = (prefix: string, total: number) => Array.from({ length: total }, (_, i) => `${prefix}${i + 1}`);
 
 function digitalSides(c: DigitalComponent) {
+	const mk = (left: string[], right: string[], bottom: string[] = [], top: string[] = []) => ({ left, right, bottom, top });
 	switch (c.kind) {
 		case 'logic':
-		case 'clock': return { left: [] as string[], right: ['out'], bottom: [] as string[], top: [] as string[] };
+		case 'clock': return mk([], ['out']);
 		case 'flipflop': {
 			const v = c.variant;
-			return {
-				left: v === 'jk' ? ['j', 'k'] : v === 't' ? ['t'] : v === 'sr-latch' ? ['s', 'r'] : ['d'],
-				right: ['q', 'nq'],
-				bottom: v === 'sr-latch' ? ['enable'] : ['clock'],
-				top: v === 'd' || v === 't' ? ['preset', 'clear'] : ['preset']
-			};
+			return mk(
+				v === 'jk' ? ['j', 'k'] : v === 't' ? ['t'] : v === 'sr-latch' ? ['s', 'r'] : ['d'],
+				['q', 'nq'],
+				[v === 'sr-latch' ? 'enable' : 'clock'],
+				v === 'd' || v === 't' ? ['preset', 'clear'] : ['preset']
+			);
 		}
 		case 'register':
-			return { left: ['in', ...range('in', c.inputs).slice(1)], right: ['out', ...range('out', c.outputs).slice(1)], bottom: ['clock', 'enable'], top: ['clear'] };
-		case 'comparator': return { left: ['in1', 'in2'], right: ['gt', 'eq', 'lt'], bottom: [] as string[], top: [] as string[] };
+			return mk(['in', ...range('in', c.inputs).slice(1)], ['out', ...range('out', c.outputs).slice(1)], ['clock', 'enable'], ['clear']);
+		case 'comparator': return mk(['in1', 'in2'], ['gt', 'eq', 'lt']);
 		case 'bus':
 			return c.variant === 'tap'
-				? { left: ['bus'], right: ['tap'], bottom: [] as string[], top: [] as string[] }
+				? mk(['bus'], ['tap'])
 				: c.variant === 'joiner'
-					? { left: range('in', c.inputs), right: ['bus'], bottom: [] as string[], top: [] as string[] }
-					: { left: ['bus'], right: range('out', c.outputs), bottom: [] as string[], top: [] as string[] };
+					? mk(range('in', c.inputs), ['bus'])
+					: mk(['bus'], range('out', c.outputs));
 		default:
-			return {
-				left: range('in', c.inputs),
-				right: range('out', c.outputs),
-				bottom: c.kind === 'counter' ? ['clock', 'enable'] : c.kind === 'mux' ? ['select', 'enable'] : c.kind === 'buffer' && c.variant?.startsWith('tristate') === true ? ['enable'] : [],
-				top: c.kind === 'counter' ? ['clear'] : []
-			};
+			return mk(
+				range('in', c.inputs),
+				range('out', c.outputs),
+				c.kind === 'counter' ? ['clock', 'enable'] : c.kind === 'mux' ? ['select', 'enable'] : c.kind === 'buffer' && c.variant?.startsWith('tristate') === true ? ['enable'] : [],
+				c.kind === 'counter' ? ['clear'] : []
+			);
 	}
 }
 
@@ -173,18 +174,18 @@ const digital: KindDef<DigitalComponent> = {
 		only(options, ['type', 'inputs', 'outputs', 'width', 'orientation', 'fit'], line);
 		const fixed = k === 'buffer' || k === 'logic' || k === 'clock';
 		if (options.has('fit') && fixed) {
-			throw new SchematicSyntaxError(`Option fit is not supported for ${k}; it lines up the terminals of a block with several on one side.`, line);
+			fail(`Option fit is not supported for ${k}; it lines up the terminals of a block with several on one side.`, line);
 		}
 		const [di, do_] = DIGITAL_DEFAULTS[k];
 		let inputs = count(options.get('inputs'), di === 0 ? 1 : di, 'inputs', line);
 		let outputs = count(options.get('outputs'), do_, 'outputs', line);
-		if ((k === 'logic' || k === 'clock') && options.has('inputs')) throw new SchematicSyntaxError(`${k} does not accept inputs.`, line);
+		if ((k === 'logic' || k === 'clock') && options.has('inputs')) fail(`${k} does not accept inputs.`, line);
 		const bits = width(options.get('width'), k === 'bus' || k === 'register' ? 8 : 1, line);
-		if (options.has('width') && k !== 'bus' && k !== 'register') throw new SchematicSyntaxError(`Option width is not supported for ${k}.`, line);
-		if (k === 'bus' && bits < 2) throw new SchematicSyntaxError('Bus width must be at least 2.', line);
+		if (options.has('width') && k !== 'bus' && k !== 'register') fail(`Option width is not supported for ${k}.`, line);
+		if (k === 'bus' && bits < 2) fail('Bus width must be at least 2.', line);
 		const vars = DIGITAL_VARIANTS[k];
 		const v = vars === undefined ? undefined : enumOption(options.get('type'), vars[0], vars[1], 'type', line);
-		if (v === undefined && options.has('type')) throw new SchematicSyntaxError(`Option type is not supported for ${k}.`, line);
+		if (v === undefined && options.has('type')) fail(`Option type is not supported for ${k}.`, line);
 		if (k === 'adder' && v === 'full' && !options.has('inputs')) inputs = 3;
 		if (k === 'mux' && v === 'demux') {
 			if (!options.has('inputs')) inputs = 1;
@@ -192,7 +193,7 @@ const digital: KindDef<DigitalComponent> = {
 		}
 		if (k === 'bus' && v === 'joiner' && !options.has('outputs')) outputs = 1;
 		if ((k === 'buffer' && (inputs !== 1 || outputs !== 1)) || ((k === 'logic' || k === 'clock') && outputs !== 1)) {
-			throw new SchematicSyntaxError(`${k} has fixed terminal counts.`, line);
+			fail(`${k} has fixed terminal counts.`, line);
 		}
 		const comp: DigitalComponent = {
 			kind: k,

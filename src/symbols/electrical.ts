@@ -1,3 +1,4 @@
+import { fail } from '../limits.js';
 import { toMilli } from '../geom.js';
 import { escapeXml } from '../xml.js';
 import { renderMathLabelTspans } from '../math-label.js';
@@ -12,7 +13,6 @@ import {
 	RESONATOR_TYPES,
 	SOURCE_TYPES,
 	SWITCH_TYPES,
-	SchematicSyntaxError,
 	TRANSISTOR_TYPES,
 	type DiodeComponent,
 	type ElectricalComponent,
@@ -72,8 +72,7 @@ const passive: KindDef<PassiveComponent> = {
 		only(options, ['type', 'orientation'], line);
 		const k = kind as PassiveComponent['kind'];
 		const passiveType = enumOption(options.get('type'), 'fixed', PASSIVE_ALLOWED[k], 'type', line) as PassiveComponent['passiveType'];
-		const ori = orientation(options, line);
-		return passiveType === 'fixed' ? { kind: k, ...common, ...ori } : { kind: k, ...common, passiveType: passiveType!, ...ori };
+		return { kind: k, ...common, ...(passiveType === 'fixed' ? {} : { passiveType: passiveType! }), ...orientation(options, line) };
 	},
 	extents: () => [42_000, 18_000],
 	...twoTerminal([IN, OUT], { in: 0, left: 0, l: 0, out: 1, right: 1, r: 1 }),
@@ -163,8 +162,7 @@ const boundary: KindDef<PortComponent> = {
 	parse(_, common, options, line) {
 		only(options, ['width', 'orientation'], line);
 		const bits = width(options.get('width'), 1, line);
-		const ori = orientation(options, line);
-		return bits === 1 ? { kind: 'port', ...common, ...ori } : { kind: 'port', ...common, width: bits, ...ori };
+		return { kind: 'port', ...common, ...(bits === 1 ? {} : { width: bits }), ...orientation(options, line) };
 	},
 	extents: () => [42_000, 18_000],
 	...twoTerminal([IN, OUT], { in: 0, out: 1 }),
@@ -335,17 +333,17 @@ const ic: KindDef<IcComponent> = {
 			const src = options.get(name);
 			if (src === undefined || src.trim() === '') return [];
 			const list = src.split(',').map((p) => p.trim());
-			if (list.length > 64) throw new SchematicSyntaxError(`${name} supports at most 64 IC pins.`, line);
+			if (list.length > 64) fail(`${name} supports at most 64 IC pins.`, line);
 			for (const pin of list) {
-				if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(pin)) throw new SchematicSyntaxError(`Invalid IC pin name ${pin || '(empty)'}.`, line);
-				if (pin === 'in' || pin === 'out') throw new SchematicSyntaxError(`IC pin ${pin} collides with the reserved ${pin} alias. Use ${pin}1 or another pin name.`, line);
-				if (reg.has(pin)) throw new SchematicSyntaxError(`Duplicate IC pin ${pin}.`, line);
+				if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(pin)) fail(`Invalid IC pin name ${pin || '(empty)'}.`, line);
+				if (pin === 'in' || pin === 'out') fail(`IC pin ${pin} collides with the reserved ${pin} alias. Use ${pin}1 or another pin name.`, line);
+				if (reg.has(pin)) fail(`Duplicate IC pin ${pin}.`, line);
 				reg.add(pin);
 			}
 			return list;
 		};
 		const pins: IntegratedCircuitPins = { left: side('left'), right: side('right'), top: side('top'), bottom: side('bottom') };
-		if (reg.size === 0) throw new SchematicSyntaxError('An IC must declare at least one pin.', line);
+		if (reg.size === 0) fail('An IC must declare at least one pin.', line);
 		return {
 			kind: 'ic',
 			...common,

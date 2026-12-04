@@ -110,15 +110,13 @@ export function parseMathLabel(value: string): readonly MathLabelSegment[] {
 					i += 1;
 					continue;
 				}
-				const tok =
-					value[i + 1] === '\\'
-						? commandAt(value, i + 1)
-						: (() => {
-								const s = String.fromCodePoint(value.codePointAt(i + 1)!);
-								return { text: s, end: i + 1 + s.length };
-							})();
-				appendSegment(segments, kind, tok.text, fontScale, baselineShiftEm);
-				i = tok.end;
+				let t: string;
+				if (value[i + 1] === '\\') ({ text: t, end: i } = commandAt(value, i + 1));
+				else {
+					t = String.fromCodePoint(value.codePointAt(i + 1)!);
+					i += 1 + t.length;
+				}
+				appendSegment(segments, kind, t, fontScale, baselineShiftEm);
 				continue;
 			}
 			if (ch === '\\') {

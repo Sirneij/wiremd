@@ -15,9 +15,9 @@ import {
 	type IRect
 } from './geom.js';
 import { mathLabelTextWidthAt } from './math-label.js';
-import { MAX_SCHEMATIC_BOUND, MIN_SCHEMATIC_BOUND, resolveSchematicLimits, SCHEMATIC_LIMITS } from './limits.js';
+import { fail, MAX_SCHEMATIC_BOUND, MIN_SCHEMATIC_BOUND, resolveSchematicLimits, SCHEMATIC_LIMITS } from './limits.js';
 import { Buckets, compact, MAX_ROUTER_STATES, routeWires, type RouterFixed, type RouterObstacle, type RouterTerminal, type RouterWire } from './route.js';
-import { canonicalName, halfExtents, placedPorts, resolvePlaced, turnOf, type PlacedPort } from './symbols/index.js';
+import { canonicalName, halfExtents, placedPorts, resolvePlaced, turnOf, TURNS, type PlacedPort } from './symbols/index.js';
 import { gateHeight } from './symbols/logic.js';
 import { gateDimensions } from './symbols/quantum.js';
 import { distributed } from './symbols/common.js';
@@ -26,7 +26,6 @@ import {
 	DIGITAL_COMPONENT_KINDS,
 	QUANTUM_SPECIAL_KINDS,
 	UML_COMPONENT_KINDS,
-	SchematicSyntaxError,
 	type DigitalComponent,
 	type IntegratedCircuitComponent,
 	type QuantumSpecialComponent,
@@ -102,8 +101,7 @@ const TEXT_SIZE = 12;
 const TEXT_HORIZONTAL_GUTTER = 4;
 const TEXT_WIRE_CLEARANCE = 4_000;
 
-const TURNS: Readonly<Record<SchematicOrientation, SchematicQuarterTurn>> = { right: 0, down: 1, left: 2, up: 3 };
-export const orientationQuarterTurn = (orientation: SchematicOrientation): SchematicQuarterTurn => TURNS[orientation];
+export const orientationQuarterTurn = (orientation: SchematicOrientation): SchematicQuarterTurn => TURNS[orientation]!;
 export const composeQuarterTurns = (a: SchematicQuarterTurn, b: SchematicQuarterTurn): SchematicQuarterTurn => ((a + b) & 3) as SchematicQuarterTurn;
 export const inverseQuarterTurn = (t: SchematicQuarterTurn): SchematicQuarterTurn => ((4 - t) & 3) as SchematicQuarterTurn;
 export const rotateQuarterPoint = (p: SchematicPoint, t: SchematicQuarterTurn): SchematicPoint => rotate(p, t);
@@ -166,27 +164,16 @@ export function componentObstacleRectangle(component: SchematicComponent, cleara
 	return rectUnits(bodyRect(component, toMilli(clearance)));
 }
 
-function centredTextAnchors(component: SchematicComponent): ComponentTextAnchors {
-	const hh = fromMilli(halfExtents(component)[1]);
+export function componentTextAnchors(component: SchematicComponent, centred = false): ComponentTextAnchors {
+	const j = !centred && component.kind === 'junction';
+	const hh = j ? 0 : fromMilli(halfExtents(component)[1]);
 	return {
-		designatorY: -hh - 10,
-		labelY: hh + 19,
+		designatorY: j ? -27 : -hh - 10,
+		labelY: j ? -10 : hh + 19,
 		designatorWidth: mathLabelTextWidthAt(component.id, TEXT_SIZE),
-		labelWidth: mathLabelTextWidthAt(component.label, TEXT_SIZE)
+		labelWidth: mathLabelTextWidthAt(component.label, TEXT_SIZE),
+		...(j ? { textX: 10 } : {})
 	};
-}
-
-export function componentTextAnchors(component: SchematicComponent): ComponentTextAnchors {
-	if (component.kind === 'junction') {
-		return {
-			designatorY: -27,
-			labelY: -10,
-			designatorWidth: mathLabelTextWidthAt(component.id, TEXT_SIZE),
-			labelWidth: mathLabelTextWidthAt(component.label, TEXT_SIZE),
-			textX: 10
-		};
-	}
-	return centredTextAnchors(component);
 }
 
 export function labelRects(component: SchematicComponent): readonly IRect[] {
@@ -214,7 +201,7 @@ export function componentExtent(component: SchematicComponent, centred = false):
 	let maxX = x + w;
 	let maxY = y + h;
 	if (!UML.has(component.kind)) {
-		const a = centred ? centredTextAnchors(component) : componentTextAnchors(component);
+		const a = componentTextAnchors(component, centred);
 		const half = Math.max(w, toMilli(Math.max(a.designatorWidth, a.labelWidth) / 2 + TEXT_HORIZONTAL_GUTTER));
 		minX = x - half;
 		maxX = x + half;
@@ -363,7 +350,7 @@ function checkMarkers(c: SchematicConnection, pts: readonly IPoint[], solid: Buc
 		for (const body of solid.query(span)) {
 			if (body.owner === c.from.componentId || body.owner === c.to.componentId) continue;
 			if (segmentEntersRect(end, inward, inflate(body.rect, pad))) {
-				throw new SchematicSyntaxError(`${marker} marker intersects ${body.owner}; use ortho or move the obstacle.`, c.line, undefined, 'routing');
+				fail(`${marker} marker intersects ${body.owner}; use ortho or move the obstacle.`, c.line, undefined, 'routing');
 			}
 		}
 	}
@@ -399,7 +386,7 @@ function orthogonalPathData(
 					pos === 0 ? Infinity : Math.floor(Math.abs(y - ys[pos - 1]!) / 2),
 					pos === ys.length - 1 ? Infinity : Math.floor(Math.abs(ys[pos + 1]! - y) / 2)
 				);
-				if (r < 1) throw new SchematicSyntaxError('Wire crossings are too close to render distinct bridge arcs.', line, undefined, 'routing');
+				if (r < 1) fail('Wire crossings are too close to render distinct bridge arcs.', line, undefined, 'routing');
 				if (y - dir * r !== cur) d += ` V ${fmt(y - dir * r)}`;
 				d += ` A ${fmt(r)} ${fmt(r)} 0 0 ${dir > 0 ? 0 : 1} ${fmt(a.x)} ${fmt(y + dir * r)}`;
 				cur = y + dir * r;
@@ -505,7 +492,7 @@ export function routeSchematicConnections(
 			const cB = { x: mx, y: end.y };
 			for (const e of candidates) {
 				if (e.owner !== c.from.componentId && e.owner !== c.to.componentId && cubicEntersRect([start, cA, cB, end], e.rect)) {
-					throw new SchematicSyntaxError(`Bézier route intersects ${e.owner}; use an orthogonal route or move the obstacle.`, c.line, undefined, 'routing');
+					fail(`Bézier route intersects ${e.owner}; use an orthogonal route or move the obstacle.`, c.line, undefined, 'routing');
 				}
 			}
 			points[i] = [start, cA, cB, end];
@@ -518,7 +505,7 @@ export function routeSchematicConnections(
 		} else {
 			for (const e of candidates) {
 				if (e.owner !== c.from.componentId && e.owner !== c.to.componentId && segmentEntersRect(start, end, e.rect)) {
-					throw new SchematicSyntaxError(`Line route intersects ${e.owner}; use an orthogonal route or move the obstacle.`, c.line, undefined, 'routing');
+					fail(`Line route intersects ${e.owner}; use an orthogonal route or move the obstacle.`, c.line, undefined, 'routing');
 				}
 			}
 			points[i] = [start, end];
@@ -535,7 +522,7 @@ export function routeSchematicConnections(
 				if (myNet.has(`${comp.id}.${p.id}`)) continue;
 				for (let s = 1; s < chords.length; s += 1) {
 					if (segmentContact(chords[s - 1]!, chords[s]!, at, at) !== undefined) {
-						throw new SchematicSyntaxError(
+						fail(
 							`${c.curve === 'bezier' ? 'Bézier' : 'Line'} route passes through ${comp.id}.${p.id}, which it does not connect; use an orthogonal route or move ${comp.id}.`,
 							c.line,
 							undefined,
@@ -560,7 +547,7 @@ export function routeSchematicConnections(
 			const b = fixedChords[r]!;
 			if (a.index === b.index || identity[a.index] === identity[b.index]) continue;
 			if (segmentContact(a.a, a.b, b.a, b.b) !== undefined) {
-				throw new SchematicSyntaxError(
+				fail(
 					'Separate nets touch or cross without an orthogonal bridge; use ortho, a shared net, or an explicit junction.',
 					connections[Math.max(a.index, b.index)]!.line,
 					undefined,
@@ -581,7 +568,7 @@ export function routeSchematicConnections(
 		if (hit !== undefined) return hit;
 		const placed = endpoint(cid, port);
 		const comp = components.get(cid)!;
-		const owner = owners.get(cid)!;
+		const owner = owners.get(cid) ?? -1;
 		if (comp.kind === 'junction') {
 			const res = { placed, term: { owner, point: placed.point, escape: placed.point } };
 			termCache.set(key, res);
@@ -601,13 +588,18 @@ export function routeSchematicConnections(
 				if (placed.normal.y > 0 && r.maxY > esc.y && r.minY < esc.y + clearance) esc = { x: esc.x, y: r.maxY };
 			}
 		}
-		const outB = bounds !== undefined && (esc.x < 0 || esc.y < 0 || esc.x > toMilli(bounds.width) || esc.y > toMilli(bounds.height));
-		const walled =
-			outB ||
-			occupied
-				.query({ minX: esc.x, minY: esc.y, maxX: esc.x, maxY: esc.y })
-				.some((e) => e.owner !== cid && esc.x > e.rect.minX && esc.x < e.rect.maxX && esc.y > e.rect.minY && esc.y < e.rect.maxY);
-		const res = { placed, term: { owner, point: placed.point, escape: walled ? orig : esc } };
+		if (esc !== orig) {
+			const outB = bounds !== undefined && (esc.x < 0 || esc.y < 0 || esc.x > toMilli(bounds.width) || esc.y > toMilli(bounds.height));
+			if (
+				outB ||
+				occupied
+					.query({ minX: esc.x, minY: esc.y, maxX: esc.x, maxY: esc.y })
+					.some((e) => e.owner !== cid && esc.x > e.rect.minX && esc.x < e.rect.maxX && esc.y > e.rect.minY && esc.y < e.rect.maxY)
+			) {
+				esc = orig;
+			}
+		}
+		const res = { placed, term: { owner, point: placed.point, escape: esc } };
 		termCache.set(key, res);
 		return res;
 	};
@@ -645,7 +637,7 @@ export function routeSchematicConnections(
 			const o = active[j]!;
 			if (identity[o.index] !== identity[s.index] && segmentContact(s.a, s.b, o.a, o.b) !== undefined) {
 				const [first, second] = s.index > o.index ? [o, s] : [s, o];
-				throw new SchematicSyntaxError(
+				fail(
 					`${first.name} and ${second.name} sit too close to route apart as separate nets: the wires leaving them would touch. Move one of them away, or join them with a shared net.`,
 					connections[second.index]!.line,
 					undefined,
@@ -672,11 +664,11 @@ export function routeSchematicConnections(
 		const span: IRect = { minX: s.minX, maxX: s.maxX, minY: Math.min(s.a.y, s.b.y), maxY: Math.max(s.a.y, s.b.y) };
 		for (const body of solid.query(span)) {
 			if (body.owner === s.owner || (facing && (body.owner === c.from.componentId || body.owner === c.to.componentId)) || !segmentEntersRect(s.a, s.b, body.rect)) continue;
-			throw new SchematicSyntaxError(`${s.name} sits against ${body.owner}: the wire leaving it would run straight through ${body.owner}. Move one of them away.`, c.line, undefined, 'routing');
+			fail(`${s.name} sits against ${body.owner}: the wire leaving it would run straight through ${body.owner}. Move one of them away.`, c.line, undefined, 'routing');
 		}
 		for (const free of freePins.query(span)) {
 			if (free.owner !== s.owner && segmentContact(s.a, s.b, free.point, free.point) !== undefined) {
-				throw new SchematicSyntaxError(
+				fail(
 					`${s.name} sits against ${free.name}, which nothing is wired to: the wire leaving ${s.name} would read as joined to it. Move one of them away, or wire ${free.name}.`,
 					c.line,
 					undefined,
@@ -713,9 +705,9 @@ export function routeSchematicConnections(
 	if (result.failed !== undefined) {
 		const c = connections[orthogonal[result.failed]!]!;
 		if (result.reason === 'complexity') {
-			throw new SchematicSyntaxError(`Orthogonal routing complexity exceeds ${MAX_ROUTER_STATES.toLocaleString('en-US')} search states.`, c.line, undefined, 'routing');
+			fail(`Orthogonal routing complexity exceeds ${MAX_ROUTER_STATES.toLocaleString('en-US')} search states.`, c.line, undefined, 'routing');
 		}
-		throw new SchematicSyntaxError(
+		fail(
 			`No orthogonal route from ${c.from.componentId}.${c.from.port} to ${c.to.componentId}.${c.to.port} clears every component and earlier trace: move one of them apart, widen the fence bounds, or join the traces that meet with a shared net.`,
 			c.line,
 			undefined,
@@ -802,6 +794,7 @@ export function routeSchematicConnections(
 	let crossingCount = 0;
 	for (const i of orthogonal) {
 		const route = points[i]!;
+		const myNet = identity[i]!;
 		const crossings = new Map<number, number[]>();
 		for (let s = 1; s < route.length; s += 1) {
 			const a = route[s - 1]!;
@@ -818,15 +811,15 @@ export function routeSchematicConnections(
 			}
 			for (let cur = first; cur < horizontals.length && horizontals[cur]!.y < hi; cur += 1) {
 				const run = horizontals[cur]!;
-				if (identity[run.index] === identity[i] || !(run.low < a.x && a.x < run.high)) continue;
+				if (identity[run.index] === myNet || !(run.low < a.x && a.x < run.high)) continue;
 				if (crossings.get(s - 1)?.includes(run.y) === true) continue;
 				if (++crossingCount > wireCrossings) {
-					throw new SchematicSyntaxError(`Wire crossing complexity exceeds ${wireCrossings.toLocaleString('en-US')} intersections.`, connections[i]!.line, undefined, 'routing');
+					fail(`Wire crossing complexity exceeds ${wireCrossings.toLocaleString('en-US')} intersections.`, connections[i]!.line, undefined, 'routing');
 				}
 				append(crossings, s - 1, run.y);
 			}
 		}
-		const touches = ends.get(identity[i]!)!;
+		const touches = ends.get(myNet)!;
 		const room = (x: number, y: number): number => {
 			let limit = radius;
 			for (const ty of touches.get(x) ?? []) {
@@ -834,7 +827,7 @@ export function routeSchematicConnections(
 				if (d <= radius) limit = Math.min(limit, Math.floor((d - 1) / 1000) * 1000);
 			}
 			for (const run of verticals) {
-				if (identity[run.index] === identity[i] || run.x >= x || run.x <= x - 2 * radius) continue;
+				if (identity[run.index] === myNet || run.x >= x || run.x <= x - 2 * radius) continue;
 				if (run.low < y + radius && run.high > y - radius) limit = Math.min(limit, Math.floor((x - run.x) / 2));
 			}
 			return limit;
@@ -901,7 +894,12 @@ function separationAdvice(m: IRect, f: IRect, origin: SchematicComponent): strin
 
 export const SCHEMATIC_SHEET_MARGIN = 24;
 
-function measureSheet(document: SchematicDocument, routes: readonly RoutedConnection[]): SchematicSheet {
+const insideBox = (c: SchematicComponent, r: IRect, x0: number, y0: number, x1: number, y1: number): boolean => {
+	const maxText = Math.max(c.id.length, c.label.length) * 7_000 + 8_000;
+	return c.kind !== 'junction' && c.kind !== 'ic' && r.minX >= x0 + maxText && r.maxX <= x1 - maxText && r.minY >= y0 + 30_000 && r.maxY <= y1 - 30_000;
+};
+
+function measureSheet(document: SchematicDocument, routes: readonly RoutedConnection[], rects: readonly IRect[]): SchematicSheet {
 	let minX = Infinity;
 	let minY = Infinity;
 	let maxX = -Infinity;
@@ -912,7 +910,10 @@ function measureSheet(document: SchematicDocument, routes: readonly RoutedConnec
 		if (x1 > maxX) maxX = x1;
 		if (y1 > maxY) maxY = y1;
 	};
-	for (const c of document.components) {
+	for (const r of rects) note(r.minX, r.minY, r.maxX, r.maxY);
+	for (let i = 0; i < document.components.length; i += 1) {
+		const c = document.components[i]!;
+		if (insideBox(c, rects[i]!, minX, minY, maxX, maxY)) continue;
 		const ext = componentExtent(c);
 		note(ext.minX, ext.minY, ext.maxX, ext.maxY);
 	}
@@ -942,7 +943,7 @@ function measureSheet(document: SchematicDocument, routes: readonly RoutedConnec
 	width += wider;
 	height += taller;
 	if (width > MAX_SCHEMATIC_BOUND || height > MAX_SCHEMATIC_BOUND) {
-		throw new SchematicSyntaxError(
+		fail(
 			`The drawing spans ${width}x${height}, which is more than the ${MAX_SCHEMATIC_BOUND.toLocaleString('en-US')} units a sheet may measure on a side; move the parts closer together.`,
 			undefined,
 			undefined,
@@ -969,7 +970,7 @@ export function validateSchematicGeometry(
 		for (let i = 0; i < active.length; i += 1) {
 			const prev = active[i]!;
 			if (overlaps(prev.rect, cur.rect) && !overlapAllowed(prev, cur)) {
-				throw new SchematicSyntaxError(
+				fail(
 					`${cur.component.id} overlaps ${prev.component.id} ${separationAdvice(cur.rect, prev.rect, cur.component)}, or use a UML container.`,
 					cur.component.line,
 					undefined,
@@ -995,15 +996,13 @@ export function validateSchematicGeometry(
 					);
 	if (bounds === 'auto') {
 		const routed = route();
-		return { ...routed, sheet: measureSheet(document, routed.routes) };
+		return { ...routed, sheet: measureSheet(document, routed.routes, rects) };
 	}
 	const width = toMilli(bounds.width);
 	const height = toMilli(bounds.height);
 	for (let i = 0; i < document.components.length; i += 1) {
 		const c = document.components[i]!;
-		const rect = rects[i]!;
-		const maxText = Math.max(c.id.length, c.label.length) * 7_000 + 8_000;
-		if (c.kind !== 'junction' && c.kind !== 'ic' && rect.minX >= maxText && rect.maxX <= width - maxText && rect.minY >= 30_000 && rect.maxY <= height - 30_000) continue;
+		if (insideBox(c, rects[i]!, 0, 0, width, height)) continue;
 		const ext = componentExtent(c);
 		if (ext.minX >= 0 && ext.minY >= 0 && ext.maxX <= width && ext.maxY <= height) continue;
 		const x = toMilli(c.x);
@@ -1014,7 +1013,7 @@ export function validateSchematicGeometry(
 		if (ext.maxX > width) ov.push(`extends ${u(ext.maxX - width)} past x=${bounds.width}; move ${c.id} to x <= ${u(x - (ext.maxX - width))}`);
 		if (ext.minY < 0) ov.push(`extends ${u(-ext.minY)} above y=0; move ${c.id} to y >= ${u(y - ext.minY)}`);
 		if (ext.maxY > height) ov.push(`extends ${u(ext.maxY - height)} past y=${bounds.height}; move ${c.id} to y <= ${u(y - (ext.maxY - height))}`);
-		throw new SchematicSyntaxError(
+		fail(
 			`${c.id} geometry exceeds the declared ${bounds.width}x${bounds.height} bounds: ${ov.join(', and ')}. Widen the fence bounds if the diagram needs the room.`,
 			c.line,
 			undefined,
@@ -1025,7 +1024,7 @@ export function validateSchematicGeometry(
 	if (routed.routes.length !== document.connections.length) throw new TypeError('Routed connection count does not match the schematic document.');
 	for (let i = 0; i < document.connections.length; i += 1) {
 		if (!routed.routes[i]!.points.every((p) => p.x >= 0 && p.y >= 0 && p.x <= bounds.width && p.y <= bounds.height)) {
-			throw new SchematicSyntaxError('Connection trace exceeds the declared schematic bounds.', document.connections[i]!.line, undefined, 'routing');
+			fail('Connection trace exceeds the declared schematic bounds.', document.connections[i]!.line, undefined, 'routing');
 		}
 	}
 	return { ...routed, sheet: { x: 0, y: 0, width: bounds.width, height: bounds.height } };
